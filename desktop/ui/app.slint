@@ -1,0 +1,157 @@
+// Prototype window: search, a result list and the capsule player.
+// Colors follow ui/styles.css (dark theme).
+import { LineEdit, ListView, Slider } from "std-widgets.slint";
+
+export struct TrackRow {
+    id: string,
+    title: string,
+    subtitle: string,
+    duration: string,
+    cover: image,
+}
+
+global Theme {
+    out property <color> bg: #050507;
+    out property <color> capsule: #16161c;
+    out property <color> hover: #ffffff14;
+    out property <color> text: #f5f5f7;
+    out property <color> muted: #8e8e96;
+    out property <color> accent: #ff2e4d;
+}
+
+export component AppWindow inherits Window {
+    title: "YT Music";
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 520px;
+    min-height: 360px;
+    background: Theme.bg;
+    default-font-size: 14px;
+
+    in property <[TrackRow]> tracks;
+    in property <string> status;
+    in property <string> now-title;
+    in property <string> now-artist;
+    in property <image> now-cover;
+    in property <bool> playing;
+    in-out property <float> position; // seconds
+    in property <float> duration;     // seconds
+    in property <string> position-text: "0:00";
+    in property <string> duration-text: "0:00";
+
+    callback search(string);
+    callback play(int);
+    callback toggle();
+    callback seek(float);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        LineEdit {
+            placeholder-text: "Search songs";
+            accepted(text) => { root.search(text); }
+        }
+
+        if root.status != "": Text {
+            text: root.status;
+            color: Theme.muted;
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            for t[i] in root.tracks: Rectangle {
+                height: 64px;
+                border-radius: 10px;
+                background: ta.has-hover ? Theme.hover : transparent;
+                ta := TouchArea {
+                    clicked => { root.play(i); }
+                }
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 6px;
+                        clip: true;
+                        background: Theme.capsule;
+                        Image {
+                            source: t.cover;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: cover;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: t.title; color: Theme.text; font-weight: 600; overflow: elide; }
+                        Text { text: t.subtitle; color: Theme.muted; overflow: elide; }
+                    }
+                    Text { text: t.duration; color: Theme.muted; vertical-alignment: center; }
+                }
+            }
+        }
+
+        // The capsule player
+        Rectangle {
+            height: 72px;
+            border-radius: 36px;
+            background: Theme.capsule;
+            HorizontalLayout {
+                padding: 12px;
+                padding-right: 28px;
+                spacing: 14px;
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    clip: true;
+                    background: Theme.bg;
+                    Image {
+                        source: root.now-cover;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: cover;
+                    }
+                }
+                VerticalLayout {
+                    width: 220px;
+                    alignment: center;
+                    Text { text: root.now-title; color: Theme.text; font-weight: 600; overflow: elide; }
+                    Text { text: root.now-artist; color: Theme.muted; overflow: elide; }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: pa.has-hover ? Theme.text : #e6e6ea;
+                    // Drawn, not a text glyph: the UI font has no ▶/❚❚.
+                    Path {
+                        width: 16px;
+                        height: 16px;
+                        x: root.playing ? 16px : 18px;
+                        y: 16px;
+                        fill: Theme.bg;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        commands: root.playing ? "M 1 0 L 6 0 L 6 16 L 1 16 Z M 10 0 L 15 0 L 15 16 L 10 16 Z" : "M 0 0 L 15 8 L 0 16 Z";
+                    }
+                    pa := TouchArea {
+                        clicked => { root.toggle(); }
+                    }
+                }
+                Text { text: root.position-text; color: Theme.muted; vertical-alignment: center; }
+                Slider {
+                    horizontal-stretch: 1;
+                    minimum: 0;
+                    maximum: max(root.duration, 1);
+                    value <=> root.position;
+                    released(v) => { root.seek(v); }
+                }
+                Text { text: root.duration-text; color: Theme.muted; vertical-alignment: center; }
+            }
+        }
+    }
+}

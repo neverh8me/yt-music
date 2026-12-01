@@ -76,3 +76,8 @@ panic = "abort"
 # optimized even in dev/test builds so that takes seconds, not minutes.
 [profile.dev.package.rquickjs-sys]
 opt-level = 3
+
+# `ytm_native` is set by the native desktop prototype (desktop/build.rs), which compiles some
+# of these modules without Tauri.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ytm_native)"] }
