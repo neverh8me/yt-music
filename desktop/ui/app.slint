@@ -1,0 +1,1366 @@
+// The desktop window, drawn 1:1 after the web UI (ui/index.html + ui/styles.css, dark theme).
+// Sizes, colours and spacing are the computed values from styles.css; the comment on each
+// part names the CSS it copies. Icons are ui/icons.js exported to icons/*.svg
+// (tools/gen-assets.mjs), texts come from ui/i18n.js the same way.
+import "fonts/Geist-Variable.ttf";
+
+export struct TrackRow {
+    id: string,
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    cover: image,
+    liked: bool,
+    downloaded: bool,
+}
+
+export struct Card {
+    id: string,
+    title: string,
+    sub: string,
+    cover: image,
+    has-cover: bool,
+    round: bool,
+}
+
+export struct RailItem {
+    title: string,
+    sub: string,
+    cover: image,
+    has-cover: bool,
+    // built-in entries (Liked, Downloads, History) show an icon tile: 1 heart, 2 download, 3 history
+    tile: int,
+}
+
+// :root tokens (dark)
+export global Theme {
+    out property <color> bg: #050507;
+    out property <color> surface: rgba(255, 255, 255, 0.04);
+    out property <color> surface-hover: rgba(255, 255, 255, 0.08);
+    out property <color> surface-active: rgba(255, 255, 255, 0.12);
+    out property <color> surface-dense: rgba(16, 16, 20, 0.97);
+    out property <color> stroke: rgba(255, 255, 255, 0.09);
+    out property <color> stroke-strong: rgba(255, 255, 255, 0.18);
+    out property <color> text: #f5f5f7;
+    out property <color> muted: #9a9aa6;
+    out property <color> accent: #ff2e4d;
+    out property <color> on-light: #050507;
+    out property <color> shadow: rgba(0, 0, 0, 0.5);
+}
+
+// CSS font weights as drawn here. Chromium on Windows renders light-on-dark text heavier
+// (DirectWrite gamma/contrast) than Slint's rasterizer, so each weight is calibrated against
+// the web UI by pixel diff (Rust may override them with YTM_WEIGHTS for that calibration).
+export global Weight {
+    in-out property <int> regular: 460;
+    in-out property <int> medium: 600;
+    in-out property <int> semibold: 670;
+    in-out property <int> bold: 700;
+}
+
+// Static texts (ui/i18n.js), filled from Rust in the UI language.
+export global Tr {
+    in property <string> search-ph;
+    in property <string> nav-home;
+    in property <string> nav-search;
+    in property <string> nav-library;
+    in property <string> rail-yours;
+    in property <string> lib-yt;
+    in property <string> search-title;
+    in property <string> search-hint;
+    in property <string> search-songs;
+    in property <string> search-videos;
+    in property <string> search-artists;
+    in property <string> search-albums;
+    in property <string> search-playlists;
+    in property <string> search-none;
+    in property <string> kind-artist;
+}
+
+// .ic: a 24×24 icon drawn at any size, in any colour
+component Icon inherits Image {
+    in property <color> tint: Theme.muted;
+    colorize: tint;
+    image-rendering: smooth;
+}
+
+// .iconbtn / .tbtn / .win-btn: a round (or rounded) button with an icon
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 36px;
+    in property <length> icon-size: 20px;
+    in property <color> tint: Theme.muted;
+    in property <color> hover-tint: Theme.text;
+    in property <color> hover-bg: Theme.surface-hover;
+    in property <length> radius: self.height / 2;
+    callback clicked();
+    out property <bool> hovered: ta.has-hover;
+    width: size;
+    height: size;
+    border-radius: radius;
+    background: ta.has-hover ? hover-bg : transparent;
+    Icon {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        tint: ta.has-hover ? root.hover-tint : root.tint;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ::-webkit-scrollbar: a 10 px gutter with a 6 px thumb (surface-active, 2 px inset)
+component ScrollThumb inherits Rectangle {
+    in property <length> track;
+    in property <length> content;
+    in property <length> offset; // -content-y
+    property <length> thumb: max(24px, track * track / max(content, 1px));
+    width: 10px;
+    height: track;
+    Rectangle {
+        x: 2px;
+        y: (root.track - root.thumb) * root.offset / max(root.content - root.track, 1px) + 2px;
+        width: 6px;
+        height: root.thumb - 4px;
+        border-radius: 3px;
+        background: Theme.surface-active;
+    }
+}
+
+// Text with a CSS line box: the glyphs sit centred in `height` (= font-size × line-height).
+component Line inherits Text {
+    font-weight: Weight.regular;
+    vertical-alignment: center;
+    overflow: elide;
+    color: Theme.text;
+}
+
+// ------------------------------------------------------------ top bar (#topbar)
+component TopBar inherits Rectangle {
+    in property <string> account-letter;
+    in property <bool> maximized;
+    in-out property <string> query <=> input.text;
+    callback search(string);
+    callback win-min();
+    callback win-max();
+    callback win-close();
+    callback win-drag();
+    callback go-home();
+    height: 76px;
+
+    // grid 1fr minmax(0, 520px) 1fr, gap 16, padding 0 10 0 16 (frame-custom)
+    property <length> side-min: 176px;
+    property <length> search-w: max(0px, min(520px, root.width - 58px - 2 * side-min));
+    property <length> side-w: (root.width - 58px - search-w) / 2;
+    public function focus-search() { input.focus(); }
+
+    // empty parts of the bar move the window (data-tauri-drag-region)
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.win-drag();
+            }
+        }
+        double-clicked => { root.win-max(); }
+    }
+
+    // .home-btn: mark + name
+    home := Rectangle {
+        x: 12px;
+        y: 17.4px;
+        width: 169.5px;
+        height: 41.2px;
+        border-radius: 14px;
+        background: home-ta.has-hover ? Theme.surface-hover : transparent;
+        home-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.go-home(); }
+        }
+        // .brand-mark
+        Rectangle {
+            x: 4px;
+            y: 4.6px;
+            width: 32px;
+            height: 32px;
+            border-radius: 9px;
+            background: Theme.accent;
+            Icon {
+                x: 9px + 2px;
+                y: 9px;
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/play.svg");
+                tint: #ffffff;
+            }
+        }
+        Line {
+            x: 48px;
+            y: 4px;
+            height: 17.6px;
+            text: "YT Music";
+            font-size: 16px;
+            font-weight: Weight.bold;
+            letter-spacing: -0.32px;
+        }
+        Line {
+            x: 48px;
+            y: 21.6px;
+            height: 15.6px;
+            text: "powered by Rust 🦀";
+            font-size: 12px;
+            font-weight: Weight.medium;
+            color: Theme.muted;
+        }
+    }
+
+    // .search-wrap
+    Rectangle {
+        x: 16px + side-w + 16px;
+        y: 18px;
+        width: search-w;
+        height: 40px;
+        border-radius: 20px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.stroke;
+        Icon {
+            x: 17px;
+            width: 18px;
+            height: 18px;
+            source: @image-url("icons/search.svg");
+            tint: input.has-focus ? Theme.accent : Theme.muted;
+        }
+        if input.text == "": Line {
+            x: 47px;
+            width: parent.width - 47px - 71px;
+            height: 20.3px;
+            font-size: 14px;
+            text: Tr.search-ph;
+            color: Theme.muted;
+        }
+        input := TextInput {
+            x: 47px;
+            width: parent.width - 47px - 71px;
+            height: 22.3px;
+            font-size: 14px;
+            color: Theme.text;
+            single-line: true;
+            vertical-alignment: center;
+            selection-background-color: Theme.accent.with-alpha(0.35);
+            accepted => {
+                if (self.text != "") {
+                    root.search(self.text);
+                }
+            }
+        }
+        // kbd.kbd-hint
+        Rectangle {
+            x: parent.width - 1px - 12px - 46px;
+            width: 46px;
+            height: 20px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.stroke-strong;
+            Text {
+                text: "Ctrl K";
+                font-size: 12px;
+                font-weight: Weight.medium;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // .top-right: avatar + window buttons
+    Rectangle {
+        x: root.width - 10px - 124px - 8px - 8px - 36px;
+        y: 20px;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: root.account-letter != "" ? @linear-gradient(135deg, Theme.accent 0%, #ff8a3d 100%) : Theme.surface-hover;
+        if root.account-letter != "": Text {
+            text: root.account-letter;
+            font-size: 14px;
+            font-weight: Weight.semibold;
+            color: Theme.on-light;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if root.account-letter == "": Icon {
+            width: 20px;
+            height: 20px;
+            source: @image-url("icons/user.svg");
+            tint: Theme.muted;
+        }
+    }
+    IconButton {
+        x: root.width - 10px - 124px;
+        y: 22px;
+        width: 40px;
+        height: 32px;
+        radius: 8px;
+        icon-size: 16px;
+        icon: @image-url("icons/win-min.svg");
+        clicked => { root.win-min(); }
+    }
+    IconButton {
+        x: root.width - 10px - 82px;
+        y: 22px;
+        width: 40px;
+        height: 32px;
+        radius: 8px;
+        icon-size: 16px;
+        icon: root.maximized ? @image-url("icons/win-restore.svg") : @image-url("icons/win-max.svg");
+        clicked => { root.win-max(); }
+    }
+    IconButton {
+        x: root.width - 10px - 40px;
+        y: 22px;
+        width: 40px;
+        height: 32px;
+        radius: 8px;
+        icon-size: 16px;
+        hover-bg: #e5173a;
+        hover-tint: #ffffff;
+        icon: @image-url("icons/close.svg");
+        clicked => { root.win-close(); }
+    }
+}
+
+// ------------------------------------------------------------ sidebar (#rail)
+component RailLink inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> narrow;
+    callback clicked();
+    height: 42px;
+    border-radius: 10px;
+    background: active ? Theme.surface-active : ta.has-hover ? Theme.surface-hover : transparent;
+    Icon {
+        x: narrow ? (parent.width - 22px) / 2 : 12px;
+        width: 22px;
+        height: 22px;
+        source: root.icon;
+        tint: root.active ? Theme.accent : ta.has-hover ? Theme.text : Theme.muted;
+    }
+    if !narrow: Line {
+        x: 46px;
+        width: parent.width - 46px;
+        height: 20.3px;
+        text: root.label;
+        font-size: 14px;
+        font-weight: Weight.semibold;
+        color: root.active || ta.has-hover ? Theme.text : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component RailEntry inherits Rectangle {
+    in property <RailItem> item;
+    in property <bool> narrow;
+    height: narrow ? 52px : 56px;
+    border-radius: 10px;
+    background: ta.has-hover ? Theme.surface-hover : transparent;
+    Rectangle {
+        x: narrow ? (parent.width - 44px) / 2 : 8px;
+        width: 44px;
+        height: 44px;
+        border-radius: 8px;
+        clip: true;
+        background: Theme.surface-hover;
+        if item.has-cover: Image {
+            width: 44px;
+            height: 44px;
+            source: item.cover;
+            image-fit: cover;
+        }
+        if !item.has-cover: Icon {
+            width: 18px;
+            height: 18px;
+            tint: Theme.text;
+            source: item.tile == 1 ? @image-url("icons/heart-fill.svg") : item.tile == 2 ? @image-url("icons/download.svg") : item.tile == 3 ? @image-url("icons/history.svg") : @image-url("icons/music.svg");
+        }
+    }
+    if !narrow: Line {
+        x: 64px;
+        y: 9.2px;
+        width: parent.width - 64px - 8px;
+        height: 20.3px;
+        font-size: 14px;
+        font-weight: Weight.medium;
+        text: item.title;
+    }
+    if !narrow: Line {
+        x: 64px;
+        y: 29.5px;
+        width: parent.width - 64px - 8px;
+        height: 17.4px;
+        font-size: 12px;
+        color: Theme.muted;
+        text: item.sub;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+    }
+}
+
+component Rail inherits Rectangle {
+    in property <bool> narrow;
+    in property <[RailItem]> items;
+    in property <[RailItem]> yt-items;
+    in property <int> active; // 1 home, 2 search, 3 library
+    callback nav(int);
+    // padding: 8 8 16 16 (wide) / 8 8 16 8 (icons only)
+    property <length> pad-l: narrow ? 8px : 16px;
+    property <length> inner: root.width - pad-l - 8px - 1px;
+
+    // border-right
+    Rectangle {
+        x: root.width - 1px;
+        width: 1px;
+        background: Theme.stroke;
+    }
+    RailLink {
+        x: pad-l + (narrow ? (inner - 52px) / 2 : 0);
+        y: 8px;
+        width: narrow ? 52px : inner;
+        narrow: root.narrow;
+        icon: @image-url("icons/home.svg");
+        label: Tr.nav-home;
+        active: root.active == 1;
+        clicked => { root.nav(1); }
+    }
+    RailLink {
+        x: pad-l + (narrow ? (inner - 52px) / 2 : 0);
+        y: 52px;
+        width: narrow ? 52px : inner;
+        narrow: root.narrow;
+        icon: @image-url("icons/search.svg");
+        label: Tr.nav-search;
+        active: root.active == 2;
+        clicked => { root.nav(2); }
+    }
+    RailLink {
+        x: pad-l + (narrow ? (inner - 52px) / 2 : 0);
+        y: 96px;
+        width: narrow ? 52px : inner;
+        narrow: root.narrow;
+        icon: @image-url("icons/library.svg");
+        label: Tr.nav-library;
+        active: root.active == 3;
+        clicked => { root.nav(3); }
+    }
+    // .rail-nav border-bottom
+    Rectangle {
+        x: pad-l;
+        y: 150px;
+        width: inner;
+        height: 1px;
+        background: Theme.stroke;
+    }
+    // .rail-head
+    if !narrow: Line {
+        x: pad-l + 12px;
+        y: 180.3px;
+        height: 17.4px;
+        font-size: 12px;
+        font-weight: Weight.semibold;
+        color: Theme.muted;
+        text: Tr.rail-yours;
+    }
+    IconButton {
+        x: narrow ? pad-l + (inner - 36px) / 2 : pad-l + inner - 8px - 36px;
+        y: 171px;
+        icon: @image-url("icons/plus.svg");
+    }
+    // .rail-list (its scrollbar takes 10 px of the width while the list overflows)
+    rail-list := Flickable {
+        property <bool> scrolls: list.preferred-height > self.height;
+        x: pad-l;
+        y: 223px;
+        width: inner;
+        height: root.height - 223px - 16px;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            x: 0;
+            width: rail-list.width - (rail-list.scrolls ? 10px : 0px);
+            spacing: 2px;
+            padding-bottom: 96px;
+            alignment: start;
+            for item in root.items: RailEntry {
+                item: item;
+                narrow: root.narrow;
+            }
+            if root.yt-items.length > 0 && !root.narrow: Rectangle {
+                height: 32.8px;
+                Line {
+                    x: 12px;
+                    y: 12px;
+                    height: 16.8px;
+                    font-size: 12px;
+                    font-weight: Weight.medium;
+                    color: Theme.muted;
+                    text: Tr.lib-yt;
+                }
+            }
+            for item in root.yt-items: RailEntry {
+                item: item;
+                narrow: root.narrow;
+            }
+        }
+    }
+    if rail-list.scrolls: ScrollThumb {
+        x: pad-l + inner - 10px;
+        y: rail-list.y;
+        track: rail-list.height;
+        content: rail-list.content-height;
+        offset: -rail-list.content-y;
+    }
+}
+
+// ------------------------------------------------------------ track rows (.tracklist / .trow)
+component EqBars inherits Rectangle {
+    in property <bool> running;
+    width: 13px;
+    height: 14px;
+    property <float> phase: running ? mod(animation-tick() / 900ms, 1.0) : 0.25;
+    for i in 3: Rectangle {
+        // @keyframes eqb: 4px → 14px → 4px, delays 0 / -300 / -600 ms
+        property <float> p: mod(root.phase + i / 3, 1.0);
+        x: i * 5px;
+        width: 3px;
+        height: 4px + 10px * (1 - abs(p * 2 - 1));
+        y: root.height - self.height;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+}
+
+component TrackRowView inherits Rectangle {
+    in property <TrackRow> track;
+    in property <int> num;
+    in property <bool> album-col;
+    in property <bool> playing;
+    in property <bool> paused;
+    callback clicked();
+    height: 52px;
+    border-radius: 10px;
+    background: playing || ta.has-hover ? Theme.surface-hover : transparent;
+    // grid-template-columns: 28px minmax(0, 1.6fr) [minmax(0, 1fr)] auto; gap 12; padding 6 8
+    property <length> fr: root.width - 16px - 28px - 108px - (album-col ? 36px : 24px);
+    property <length> main-w: album-col ? fr * 1.6 / 2.6 : fr;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    // .tnum
+    if !playing && !ta.has-hover: Line {
+        x: 8px;
+        y: 20px;
+        width: 28px;
+        height: 12px;
+        horizontal-alignment: center;
+        font-size: 12px;
+        font-weight: Weight.medium;
+        color: Theme.muted;
+        text: root.num;
+    }
+    if !playing && ta.has-hover: Icon {
+        x: 14px;
+        y: 18px;
+        width: 16px;
+        height: 16px;
+        tint: Theme.text;
+        source: @image-url("icons/play.svg");
+    }
+    if playing: EqBars {
+        x: 8px + (28px - 13px) / 2;
+        y: 19px;
+        running: !root.paused;
+    }
+    // .tmain: cover + title / artist
+    Rectangle {
+        x: 48px;
+        y: 6px;
+        width: 40px;
+        height: 40px;
+        border-radius: 8px;
+        clip: true;
+        background: Theme.surface-hover;
+        Image {
+            width: 40px;
+            height: 40px;
+            source: root.track.cover;
+            image-fit: cover;
+        }
+    }
+    Line {
+        x: 100px;
+        y: 7.15px;
+        width: root.main-w - 52px;
+        height: 20.3px;
+        font-size: 14px;
+        font-weight: Weight.medium;
+        color: root.playing ? Theme.accent : Theme.text;
+        text: root.track.title;
+    }
+    if root.track.downloaded: Icon {
+        x: 100px;
+        y: 29.15px;
+        width: 14px;
+        height: 14px;
+        tint: Theme.accent;
+        source: @image-url("icons/downloaded.svg");
+    }
+    Line {
+        x: root.track.downloaded ? 120px : 100px;
+        y: 27.45px;
+        width: root.main-w - 52px - (root.track.downloaded ? 20px : 0px);
+        height: 17.4px;
+        font-size: 12px;
+        color: Theme.muted;
+        text: root.track.artist;
+    }
+    // .talbum
+    if album-col: Line {
+        x: 8px + 28px + 12px + root.main-w + 12px;
+        y: 17.3px;
+        width: root.fr / 2.6;
+        height: 17.4px;
+        font-size: 12px;
+        color: Theme.muted;
+        text: root.track.album;
+    }
+    // .tright: like, duration, more
+    if root.track.liked || ta.has-hover: IconButton {
+        x: root.width - 116px;
+        y: 10px;
+        size: 32px;
+        icon-size: 16px;
+        tint: root.track.liked ? Theme.accent : Theme.muted;
+        hover-tint: root.track.liked ? Theme.accent : Theme.text;
+        icon: root.track.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+    }
+    Line {
+        x: root.width - 80px;
+        y: 20px;
+        width: 36px;
+        height: 12px;
+        horizontal-alignment: right;
+        font-size: 12px;
+        font-weight: Weight.medium;
+        color: Theme.muted;
+        text: root.track.duration;
+    }
+    if ta.has-hover: IconButton {
+        x: root.width - 40px;
+        y: 10px;
+        size: 32px;
+        icon-size: 16px;
+        icon: @image-url("icons/more.svg");
+    }
+}
+
+component TrackList inherits VerticalLayout {
+    in property <[TrackRow]> rows;
+    in property <bool> album-col;
+    in property <string> playing-id;
+    in property <bool> paused;
+    callback play(int);
+    spacing: 2px;
+    for r[i] in rows: TrackRowView {
+        track: r;
+        num: i + 1;
+        album-col: root.album-col;
+        playing: r.id == root.playing-id;
+        paused: root.paused;
+        clicked => { root.play(i); }
+    }
+}
+
+// ------------------------------------------------------------ cards (.grid / .card)
+component CardView inherits Rectangle {
+    in property <Card> card;
+    in property <length> size;
+    width: size;
+    height: size + 51.7px;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+    }
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.card.round ? root.size / 2 : 10px;
+        clip: true;
+        background: Theme.surface-hover;
+        if root.card.has-cover: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.card.cover;
+            image-fit: cover;
+        }
+        if !root.card.has-cover: Icon {
+            width: 36px;
+            height: 36px;
+            source: root.card.round ? @image-url("icons/user.svg") : @image-url("icons/music.svg");
+        }
+        // .card-play
+        if ta.has-hover: Rectangle {
+            x: parent.width - 10px - 42px;
+            y: parent.height - 10px - 42px;
+            width: 42px;
+            height: 42px;
+            border-radius: 21px;
+            background: Theme.text;
+            Icon {
+                width: 20px;
+                height: 20px;
+                tint: Theme.on-light;
+                source: @image-url("icons/play.svg");
+            }
+        }
+    }
+    Line {
+        y: root.size + 10px;
+        width: root.size;
+        height: 20.3px;
+        font-size: 14px;
+        font-weight: Weight.medium;
+        text: root.card.title;
+    }
+    Line {
+        y: root.size + 34.3px;
+        width: root.size;
+        height: 17.4px;
+        font-size: 12px;
+        color: Theme.muted;
+        text: root.card.sub;
+    }
+}
+
+// .shelf > h2 + .grid (auto-fill, minmax(184px, 1fr), gap 32 24)
+component CardShelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[Card]> cards;
+    spacing: 16px;
+    property <int> cols: max(1, floor((self.width + 24px) / 208px));
+    property <length> card-w: (self.width - (cols - 1) * 24px) / cols;
+    property <int> rows: ceil(cards.length / cols);
+    Line {
+        height: 29px;
+        font-size: 20px;
+        font-weight: Weight.bold;
+        letter-spacing: -0.4px;
+        text: root.title;
+    }
+    Rectangle {
+        height: root.rows * (root.card-w + 51.7px) + max(0, root.rows - 1) * 32px;
+        for c[i] in root.cards: CardView {
+            x: mod(i, root.cols) * (root.card-w + 24px);
+            y: floor(i / root.cols) * (root.card-w + 51.7px + 32px);
+            size: root.card-w;
+            card: c;
+        }
+    }
+}
+
+// .shelf > h2 + .tracklist
+component TrackShelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[TrackRow]> rows;
+    in property <string> playing-id;
+    in property <bool> paused;
+    callback play(int);
+    spacing: 16px;
+    if root.title != "": Line {
+        height: 29px;
+        font-size: 20px;
+        font-weight: Weight.bold;
+        letter-spacing: -0.4px;
+        text: root.title;
+    }
+    TrackList {
+        rows: root.rows;
+        album-col: true;
+        playing-id: root.playing-id;
+        paused: root.paused;
+        play(i) => { root.play(i); }
+    }
+}
+
+// ------------------------------------------------------------ search page
+// .top-result
+component TopResult inherits Rectangle {
+    in property <Card> card;
+    border-radius: 20px;
+    background: ta.has-hover ? Theme.surface-hover : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+    }
+    Rectangle {
+        x: 21px;
+        y: 21px;
+        width: 112px;
+        height: 112px;
+        border-radius: 56px;
+        clip: true;
+        background: Theme.surface-hover;
+        Image {
+            width: 112px;
+            height: 112px;
+            source: root.card.cover;
+            image-fit: cover;
+        }
+    }
+    Line {
+        x: 21px;
+        y: 145px;
+        width: parent.width - 42px;
+        height: 34.8px;
+        font-size: 24px;
+        font-weight: Weight.bold;
+        letter-spacing: -0.48px;
+        text: root.card.title;
+    }
+    Line {
+        x: 21px;
+        y: 191.8px;
+        width: parent.width - 42px;
+        height: 20.3px;
+        font-size: 14px;
+        color: Theme.muted;
+        text: Tr.kind-artist;
+    }
+}
+
+// ------------------------------------------------------------ capsule player (#capsule) + volume (#capvol)
+component Capsule inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <image> art;
+    in property <bool> playing;
+    in property <bool> liked;
+    in property <float> progress; // 0..1
+    callback toggle();
+    callback prev();
+    callback next();
+    callback seek(float);
+    height: 72px;
+    border-radius: 36px;
+    background: Theme.surface-dense;
+    border-width: 1px;
+    border-color: Theme.stroke-strong;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: Theme.shadow;
+    clip: true;
+
+    // grid: minmax(0, 1fr) auto minmax(0, 1fr); column-gap 12; padding 0 16 0 10
+    property <length> side: (root.width - 2px - 26px - 220px - 24px) / 2;
+    property <length> mid-x: 1px + 10px + side + 12px;
+
+    // .cap-left
+    Rectangle {
+        x: 11px;
+        y: 10px;
+        width: 52px;
+        height: 52px;
+        border-radius: 26px;
+        clip: true;
+        background: Theme.surface-hover;
+        Image {
+            width: 52px;
+            height: 52px;
+            source: root.art;
+            image-fit: cover;
+        }
+    }
+    Line {
+        x: 79px;
+        y: 17.2px;
+        width: root.side - 68px;
+        height: 20.3px;
+        font-size: 14px;
+        font-weight: Weight.medium;
+        text: root.title;
+    }
+    Line {
+        x: 79px;
+        y: 37.5px;
+        width: root.side - 68px;
+        height: 17.4px;
+        font-size: 12px;
+        color: Theme.muted;
+        text: root.artist;
+    }
+    // .cap-mid: shuffle, prev, play, next, repeat (gap 4)
+    IconButton {
+        x: root.mid-x;
+        y: 16px;
+        size: 40px;
+        icon: @image-url("icons/shuffle.svg");
+    }
+    IconButton {
+        x: root.mid-x + 44px;
+        y: 16px;
+        size: 40px;
+        tint: Theme.text;
+        icon: @image-url("icons/prev.svg");
+        clicked => { root.prev(); }
+    }
+    Rectangle {
+        x: root.mid-x + 88px;
+        y: 14px;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: Theme.text;
+        Icon {
+            width: 18px;
+            height: 18px;
+            tint: Theme.on-light;
+            source: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle(); }
+        }
+    }
+    IconButton {
+        x: root.mid-x + 136px;
+        y: 16px;
+        size: 40px;
+        tint: Theme.text;
+        icon: @image-url("icons/next.svg");
+        clicked => { root.next(); }
+    }
+    IconButton {
+        x: root.mid-x + 180px;
+        y: 16px;
+        size: 40px;
+        icon: @image-url("icons/repeat.svg");
+    }
+    // .cap-right: like, add, queue, lyrics (flex-end, gap 4)
+    IconButton {
+        x: root.width - 1px - 16px - 172px;
+        y: 16px;
+        size: 40px;
+        tint: root.liked ? Theme.accent : Theme.muted;
+        icon: root.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+    }
+    IconButton {
+        x: root.width - 1px - 16px - 128px;
+        y: 16px;
+        size: 40px;
+        icon: @image-url("icons/list-plus.svg");
+    }
+    IconButton {
+        x: root.width - 1px - 16px - 84px;
+        y: 16px;
+        size: 40px;
+        icon: @image-url("icons/queue.svg");
+    }
+    IconButton {
+        x: root.width - 1px - 16px - 40px;
+        y: 16px;
+        size: 40px;
+        icon: @image-url("icons/mic.svg");
+    }
+    // #cap-seek: a 3 px accent line along the bottom, 6 px under the pointer
+    seek-ta := TouchArea {
+        x: 35px;
+        y: root.height - 1px - 12px;
+        width: root.width - 70px;
+        height: 12px;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.seek(clamp(self.mouse-x / self.width, 0, 1));
+            }
+        }
+    }
+    Rectangle {
+        x: 35px;
+        height: seek-ta.has-hover ? 6px : 3px;
+        y: root.height - 1px - self.height;
+        width: (root.width - 70px) * clamp(root.progress, 0, 1);
+        background: Theme.accent;
+    }
+}
+
+component VolumeBubble inherits Rectangle {
+    in-out property <float> volume; // 0..100
+    in-out property <bool> open;
+    callback changed(float);
+    width: 72px;
+    height: open ? 236px : 72px;
+    animate height { duration: 280ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    border-radius: 36px;
+    background: Theme.surface-dense;
+    border-width: 1px;
+    border-color: Theme.stroke-strong;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: Theme.shadow;
+    clip: true;
+    if root.open: Text {
+        y: 17px;
+        width: root.width;
+        horizontal-alignment: center;
+        text: round(root.volume);
+        font-size: 14px;
+        font-weight: Weight.semibold;
+        color: Theme.text;
+    }
+    if root.open: Rectangle {
+        // vertical slider: 6 px track, fill from the bottom, 16 px thumb
+        property <length> track-h: root.height - 1px - 70px - 12px - 54.3px;
+        x: (root.width - 24px) / 2;
+        y: 54.3px + 12px;
+        width: 24px;
+        height: track-h;
+        Rectangle {
+            x: 9px;
+            width: 6px;
+            border-radius: 3px;
+            background: Theme.surface-active;
+        }
+        Rectangle {
+            x: 9px;
+            width: 6px;
+            height: parent.height * root.volume / 100;
+            y: parent.height - self.height;
+            border-radius: 3px;
+            background: Theme.text;
+        }
+        Rectangle {
+            x: 4px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            y: (parent.height - 16px) * (1 - root.volume / 100);
+            background: Theme.text;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            moved => {
+                if (self.pressed) {
+                    root.volume = clamp(100 * (1 - self.mouse-y / self.height), 0, 100);
+                    root.changed(root.volume);
+                }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.volume = clamp(100 * (1 - self.mouse-y / self.height), 0, 100);
+                    root.changed(root.volume);
+                }
+            }
+        }
+    }
+    btn := Rectangle {
+        x: 1px;
+        y: root.height - 71px;
+        width: 70px;
+        height: 70px;
+        border-radius: 35px;
+        background: bta.has-hover ? Theme.surface-hover : transparent;
+        Icon {
+            width: 20px;
+            height: 20px;
+            tint: root.open ? Theme.accent : bta.has-hover ? Theme.text : Theme.muted;
+            source: root.volume == 0 ? @image-url("icons/volume-off.svg") : @image-url("icons/volume.svg");
+        }
+        bta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open = !root.open; }
+        }
+    }
+}
+
+// ------------------------------------------------------------ the window
+export component AppWindow inherits Window {
+    title: "YT Music";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 900px;
+    min-height: 560px;
+    no-frame: true;
+    background: Theme.bg;
+    default-font-family: "Geist";
+    default-font-size: 14px;
+    default-font-weight: Weight.regular;
+
+    in property <image> ambient;
+    in property <string> account-letter;
+    // page: 0 search start, 1 loading, 2 results, 3 nothing found, 4 error
+    in property <int> page;
+    in property <string> heading;
+    in property <string> error-text;
+    in property <bool> has-top;
+    in property <Card> top;
+    in property <[TrackRow]> top-tracks;
+    in property <[TrackRow]> rest-tracks;
+    in property <[TrackRow]> videos;
+    in property <[Card]> artists;
+    in property <[Card]> albums;
+    in property <[Card]> playlists;
+    in property <[RailItem]> rail-items;
+    in property <[RailItem]> rail-yt-items;
+    // the player
+    in property <bool> has-now;
+    in property <string> playing-id;
+    in property <bool> playing;
+    in property <string> now-title;
+    in property <string> now-artist;
+    in property <image> now-cover;
+    in property <bool> now-liked;
+    in property <float> progress;
+    in-out property <float> volume: 80;
+    in-out property <string> query;
+    in property <string> toast;
+
+    callback search(string);
+    // list: 0 top songs, 1 the other songs, 2 videos
+    callback play(int, int);
+    callback toggle();
+    callback prev();
+    callback next();
+    callback seek(float);
+    callback volume-changed(float);
+    callback win-min();
+    callback win-max();
+    callback win-close();
+    callback win-drag();
+
+    // layout v3 breakpoints: sidebar 248 px from 1200 px, icons only (76 px) below
+    property <bool> narrow: root.width < 1200px;
+    property <length> rail: narrow ? 76px : 248px;
+    // --fs-display: clamp(32px, 3.6vw, 44px)
+    property <length> display: clamp(root.width * 3.6 / 100, 32px, 44px);
+    // capsule + volume bubble, centred together over the page area
+    property <length> cap-w: min(660px, root.width - rail - 32px - 82px);
+    property <length> cap-x: rail + (root.width - rail) / 2 - 41px;
+
+    // #ambient: the cover colour as soft light (computed in Rust, see ambient.rs)
+    Image {
+        width: root.width;
+        height: root.height;
+        source: root.ambient;
+        image-fit: fill;
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.control && (e.text == "k" || e.text == "K")) {
+                bar.focus-search();
+                return accept;
+            }
+            reject
+        }
+
+        // #main: the page
+        main := Flickable {
+            x: root.rail;
+            y: 76px;
+            width: root.width - root.rail;
+            height: root.height - 76px;
+            content-height: page.preferred-height;
+            page := VerticalLayout {
+                width: main.width;
+                // .page: max-width 1280, centred; padding 8 16 120 16; gap 48
+                // the scrollbar takes 10 px of the width, as in Chromium
+                // shortcut: reserved whenever results are shown (they practically always scroll); exact
+                // overflow detection would make the width depend on the height it produces.
+                property <length> avail: main.width - (root.page == 2 ? 10px : 0px);
+                property <length> page-w: min(1280px, avail - 32px);
+                padding-left: (avail - page-w) / 2;
+                padding-right: (avail - page-w) / 2 + main.width - avail;
+                padding-top: 8px;
+                padding-bottom: 120px;
+                spacing: 48px;
+                alignment: start;
+                Line {
+                    height: root.display * 1.45;
+                    font-size: root.display;
+                    font-weight: Weight.semibold;
+                    letter-spacing: -0.03 * root.display;
+                    text: root.page == 0 ? Tr.search-title : root.heading;
+                }
+                if root.page == 0: Line {
+                    height: 20.3px;
+                    font-size: 14px;
+                    color: Theme.muted;
+                    text: Tr.search-hint;
+                }
+                if root.page == 1: Line {
+                    height: 20.3px;
+                    font-size: 14px;
+                    color: Theme.muted;
+                    text: "…";
+                }
+                if root.page == 3: Line {
+                    height: 20.3px;
+                    font-size: 14px;
+                    color: Theme.muted;
+                    text: Tr.search-none;
+                }
+                if root.page == 4: Line {
+                    height: 20.3px;
+                    font-size: 14px;
+                    color: Theme.muted;
+                    text: root.error-text;
+                }
+                // .top-result-row: 320px | 1fr, gap 32 (one column up to 1180 px)
+                if root.page == 2 && root.has-top: Rectangle {
+                    property <bool> one-col: root.width <= 1180px;
+                    property <length> tracks-h: 29px + 8px + root.top-tracks.length * 54px - 2px;
+                    height: one-col ? 233.1px + 32px + tracks-h : max(233.1px, tracks-h);
+                    TopResult {
+                        x: 0;
+                        y: 0;
+                        width: parent.one-col ? parent.width : 320px;
+                        height: parent.one-col ? 233.1px : parent.height;
+                        card: root.top;
+                    }
+                    VerticalLayout {
+                        x: parent.one-col ? 0 : 352px;
+                        y: parent.one-col ? 233.1px + 32px : 0;
+                        width: parent.one-col ? parent.width : parent.width - 352px;
+                        height: parent.tracks-h;
+                        spacing: 8px;
+                        alignment: start;
+                        Line {
+                            height: 29px;
+                            font-size: 20px;
+                            font-weight: Weight.semibold;
+                            letter-spacing: -0.2px;
+                            text: Tr.search-songs;
+                        }
+                        TrackList {
+                            rows: root.top-tracks;
+                            album-col: false;
+                            playing-id: root.playing-id;
+                            paused: !root.playing;
+                            play(i) => { root.play(0, i); }
+                        }
+                    }
+                }
+                if root.page == 2 && root.rest-tracks.length > 0: TrackShelf {
+                    title: root.has-top ? "" : Tr.search-songs;
+                    rows: root.rest-tracks;
+                    playing-id: root.playing-id;
+                    paused: !root.playing;
+                    play(i) => { root.play(1, i); }
+                }
+                if root.page == 2 && root.videos.length > 0: TrackShelf {
+                    title: Tr.search-videos;
+                    rows: root.videos;
+                    playing-id: root.playing-id;
+                    paused: !root.playing;
+                    play(i) => { root.play(2, i); }
+                }
+                if root.page == 2 && root.artists.length > 0: CardShelf {
+                    title: Tr.search-artists;
+                    cards: root.artists;
+                }
+                if root.page == 2 && root.albums.length > 0: CardShelf {
+                    title: Tr.search-albums;
+                    cards: root.albums;
+                }
+                if root.page == 2 && root.playlists.length > 0: CardShelf {
+                    title: Tr.search-playlists;
+                    cards: root.playlists;
+                }
+            }
+        }
+
+        if main.content-height > main.height: ScrollThumb {
+            x: root.width - 10px;
+            y: 76px;
+            track: main.height;
+            content: main.content-height;
+            offset: -main.content-y;
+        }
+
+        Rail {
+            x: 0;
+            y: 76px;
+            width: root.rail;
+            height: root.height - 76px;
+            narrow: root.narrow;
+            items: root.rail-items;
+            yt-items: root.rail-yt-items;
+            active: 0;
+        }
+
+        bar := TopBar {
+            x: 0;
+            y: 0;
+            width: root.width;
+            account-letter: root.account-letter;
+            maximized: root.maximized;
+            query <=> root.query;
+            search(q) => { root.search(q); }
+            win-min => { root.win-min(); }
+            win-max => { root.win-max(); }
+            win-close => { root.win-close(); }
+            win-drag => { root.win-drag(); }
+        }
+
+        if root.has-now: Capsule {
+            x: root.cap-x - root.cap-w / 2;
+            y: root.height - 16px - 72px;
+            width: root.cap-w;
+            title: root.now-title;
+            artist: root.now-artist;
+            art: root.now-cover;
+            playing: root.playing;
+            liked: root.now-liked;
+            progress: root.progress;
+            toggle => { root.toggle(); }
+            prev => { root.prev(); }
+            next => { root.next(); }
+            seek(f) => { root.seek(f); }
+        }
+        if root.has-now: VolumeBubble {
+            x: root.cap-x + root.cap-w / 2 + 10px;
+            y: root.height - 16px - self.height;
+            volume <=> root.volume;
+            changed(v) => { root.volume-changed(v); }
+        }
+
+        // #toasts / .toast: a pill above the capsule
+        if root.toast != "": Rectangle {
+            property <length> w: min(toast-text.preferred-width + 32px, root.width - 32px);
+            x: (root.width - w) / 2;
+            y: root.height - 108px - 40.3px;
+            width: w;
+            height: 40.3px;
+            border-radius: 20px;
+            background: Theme.text;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: Theme.shadow;
+            toast-text := Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: root.toast;
+                font-weight: Weight.medium;
+                color: Theme.on-light;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

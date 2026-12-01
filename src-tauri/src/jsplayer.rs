@@ -16,16 +16,23 @@ const LIB: &str = include_str!("../../ui/ejs/yt.solver.lib.min.js");
 const CORE: &str = include_str!("../../ui/ejs/yt.solver.core.min.js");
 
 // ------------------------------------------------------------------ webview runner
+// Not built for the native desktop prototype (desktop/, cfg `ytm_native`): it has no webview,
+// so it always solves with QuickJS.
+#[cfg(not(ytm_native))]
 static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+#[cfg(not(ytm_native))]
 static PENDING: std::sync::Mutex<Option<HashMap<u64, tokio::sync::oneshot::Sender<String>>>> = std::sync::Mutex::new(None);
+#[cfg(not(ytm_native))]
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Let the solver use the app's webview (a worker in app.js). Call once at startup.
+#[cfg(not(ytm_native))]
 pub fn attach(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
 /// The webview worker's answer (see app.js).
+#[cfg(not(ytm_native))]
 #[tauri::command]
 pub fn js_solve_done(id: u64, out: String) {
     let tx = PENDING.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
@@ -34,6 +41,7 @@ pub fn js_solve_done(id: u64, out: String) {
     }
 }
 
+#[cfg(not(ytm_native))]
 async fn run_webview(app: &tauri::AppHandle, input: &serde_json::Value) -> Result<serde_json::Value> {
     use tauri::Emitter;
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -184,6 +192,7 @@ fn signature_timestamp(js: &str) -> Option<u32> {
 /// Run the solver on its own thread: QuickJS recursion needs a big native stack, and the
 /// first (parsing) run takes a while — it must not block the async runtime.
 async fn run(input: serde_json::Value) -> Result<serde_json::Value> {
+    #[cfg(not(ytm_native))]
     if let Some(app) = APP.get() {
         match run_webview(app, &input).await {
             Ok(v) => return Ok(v),
